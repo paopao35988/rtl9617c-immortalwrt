@@ -1,0 +1,140 @@
+name: Build RTL9617C ImmortalWrt
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "immortalwrt"
+        required: true
+        default: "main"
+      commit:
+        description: "immo"
+        required: false
+        default: ""
+      target:
+        description: "imm"
+        required: true
+        default: "realtek"
+      subtarget:
+        description: "imm"
+        required: false
+        default: ""
+      device:
+        description: "TYFZA1 对应实际 profile"
+        required: true
+        default: "tyfza1"
+
+env:
+  REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt
+  # 首次先看仓库默认分支，别死写 master
+  REPO_BRANCH: ${{ github.event.inputs.branch }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            ack antlr3 asciidoc autoconf automake autopoint \
+            binutils bison build-essential bzip2 ccache cmake cpio curl \
+            device-tree-compiler diffutils ecj fastjar file flex gawk gettext \
+            git gperf haveged help2man intltool libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libreadline-dev libssl-dev libtool lrzsz make \
+            mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf \
+            python3 python3-pip python3-setuptools python3-ply qemu-utils \
+            rsync scons squashfs-tools subversion swig texinfo unzip \
+            vim wget xmlto xxd zlib1g-dev
+          sudo timedatectl set-timezone Asia/Shanghai || true
+
+      - name: Setup Rust (pon-omcid，按需)
+        run: |
+          if ! command -v rustc >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            source "$HOME/.cargo/env"
+          fi
+          rustc --version
+          cargo --version
+
+      - name: Clone source
+        run: |
+          git clone "$REPO_URL" src
+          cd src
+          git checkout "$REPO_BRANCH"
+          if [ -n "${{ github.event.inputs.commit }}" ]; then
+            git checkout "${{ github.event.inputs.commit }}"
+          fi
+          git log -1 --oneline
+
+      - name: Feeds
+        working-directory: src
+        run: |
+          # 若仓库已内置 rtl9617c-packages，就不要重复乱加
+          cat feeds.conf.default || true
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Write seed config
+        working-directory: src
+        run: |
+          cat > .config <<'EOF'
+          # ===== WireGuard 内置 =====
+          CONFIG_PACKAGE_kmod-wireguard=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
+
+          # ===== RTL9617C / PON（名称以 menuconfig 搜索结果为准）=====
+          CONFIG_PACKAGE_rtl9617c-pon-control=y
+          CONFIG_PACKAGE_luci-app-rtl9617c-pon=y
+
+          # 常用基础（按需）
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_htop=y
+          EOF
+
+          # 如果仓库/你上传了完整 .config，优先用它
+          if [ -f "$GITHUB_WORKSPACE/.config" ]; then
+            cp "$GITHUB_WORKSPACE/.config" .config
+          fi
+
+          make defconfig
+
+          echo "===== 关键配置核对 ====="
+          grep -E 'WIREGUARD|wireguard|RTL9617|rtl9617|PON' .config || true
+
+      - name: Show target options
+        working-directory: src
+        run: |
+          echo "===== Target 候选 ====="
+          make info 2>/dev/null | head -100 || true
+          echo "===== 搜索包 ====="
+          ./scripts/feeds list | grep -iE 'wireguard|rtl9617|pon' || true
+
+      - name: Build firmware
+        working-directory: src
+        run: |
+          # 第一次用 -j1 V=s 定位；稳定后再换 -j$(nproc)
+          make -j1 V=s
+
+      - name: Collect artifacts
+        working-directory: src
+        run: |
+          mkdir -p /tmp/firmware
+          find bin/targets -type f \( -name '*factory*' -o -name '*sysupgrade*' -o -name '*.manifest' -o -name '*.json' \) -print | while read -r f; do
+            cp -v "$f" /tmp/firmware/ || true
+          done
+          ls -lh /tmp/firmware
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtl9617c-immortalwrt-${{ github.run_id }}
+          path: /tmp/firmware
+          retention-days: 14
