@@ -6,7 +6,7 @@ on:
       branch:
         description: "immortalwrt"
         required: true
-        default: "main"
+        default: "master"
       commit:
         description: "immo"
         required: false
