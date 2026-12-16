@@ -1,0 +1,47 @@
+name: Build rtl9617c‑immortalwrt
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu‑22.04
+    steps:
+      - name: Checkout 完整源码（直接拉本仓库源码，不额外clone）
+        uses: actions/checkout@v4
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt‑get update
+          sudo apt‑get install -y build‑essential gcc g++ binutils bzip2 flex bison autoconf automake texinfo gawk gettext libncurses‑dev zlib1g‑dev git python3‑distutils unzip libelf‑dev rsync wget curl device‑tree‑compiler
+
+      - name: 使用仓库根目录的.config编译配置
+        run: |
+          ls -la .config
+          echo "===== 当前TARGET_DEVICE ====="
+          grep TARGET_DEVICE .config
+
+      - name: 更新 & 安装feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: make defconfig（校验配置、补齐依赖）
+        run: |
+          make defconfig
+
+      - name: 下载源码包
+        run: |
+          make download V=s
+
+      - name: 编译固件（‑j1防止GitHub内存被杀，跑通后再改成‑j$(nproc)）
+        run: |
+          make -j1 V=s
+
+      - name: 上传固件产物
+        uses: actions/upload‑artifact@v4
+        with:
+          name: rtl9617c‑firmware
+          path: bin/targets/*/*/*.bin
