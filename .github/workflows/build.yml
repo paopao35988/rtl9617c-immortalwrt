@@ -4,11 +4,12 @@ on:
   push:
     branches: [ master ]
   workflow_dispatch:
-
-jobs:concurrency:
+  
+concurrency:
   group: rtl9617c-build
   cancel-in-progress: true
 
+jobs:
   build:
     runs-on: ubuntu‑22.04
     steps:
